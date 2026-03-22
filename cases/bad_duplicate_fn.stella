@@ -1,0 +1,5 @@
+﻿language core;
+
+fn f(n : Nat) -> Nat { return n }
+fn f(m : Nat) -> Nat { return m }
+fn main(n : Nat) -> Nat { return n }

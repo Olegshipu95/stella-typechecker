@@ -314,6 +314,110 @@ fn main(n : Nat) -> Nat {
     ),
 ]
 
+TESTS_STAGE2: list[tuple[str, str]] = [
+    (
+        "s2_ok_refs_sequence",
+        """language core;
+extend with #unit-type, #references, #let-bindings, #sequencing;
+
+fn inc_ref(ref : &Nat) -> Unit {
+  return ref := succ(*ref)
+}
+
+fn inc3(ref : &Nat) -> Nat {
+  return inc_ref(ref); inc_ref(ref); inc_ref(ref); *ref
+}
+
+fn main(n : Nat) -> Nat {
+  return let ref = new(n) in inc3(ref)
+}
+""",
+    ),
+    (
+        "s2_err_unexpected_subtype",
+        """language core;
+extend with
+  #structural-subtyping,
+  #references,
+  #top-type,
+  #unit-type,
+  #type-ascriptions;
+
+fn main(x : &Nat) -> Unit {
+  return x := (0 as Top)
+}
+""",
+    ),
+    (
+        "s2_ok_exceptions",
+        """language core;
+extend with #exceptions, #exception-type-declaration;
+
+exception type = Nat
+
+fn fail(n : Nat) -> Bool {
+  return throw(succ(0))
+}
+
+fn main(n : Nat) -> Bool {
+  return try { fail(n) } catch { a => true }
+}
+""",
+    ),
+    (
+        "s2_ok_type_cast",
+        """language core;
+extend with #type-cast, #pairs, #top-type, #structural-subtyping;
+
+fn dup(x : Top) -> { Top, Top } {
+  return { x, x }
+}
+
+fn main(n : Nat) -> Nat {
+  return (dup(n) cast as {Nat, Nat}).1
+}
+""",
+    ),
+    (
+        "s2_ok_ambiguous_bot",
+        """language core;
+extend with #ambiguous-type-as-bottom, #structural-subtyping, #sum-types;
+
+fn main(n : Nat) -> Bool + Nat {
+  return (fn (x : Nat) {
+    return inr(x)
+  })(n)
+}
+""",
+    ),
+    (
+        "s2_err_exception_not_declared",
+        """language core;
+extend with #exceptions;
+
+fn main(n : Nat) -> Nat {
+  return throw(0)
+}
+""",
+    ),
+    (
+        "s2_ok_try_with",
+        """language core;
+extend with #exceptions, #exception-type-declaration;
+
+exception type = Nat
+
+fn maybe(n : Nat) -> Nat {
+  return try { throw(0) } with { n }
+}
+
+fn main(n : Nat) -> Nat {
+  return maybe(n)
+}
+""",
+    ),
+]
+
 
 def run_one(cmd: list[str], input_text: str, test_name: str, cmd_name: str) -> RunResult:
     p = subprocess.run(
@@ -347,11 +451,11 @@ def first_error_tag(r: RunResult) -> str | None:
     return m.group(0) if m else None
 
 
-def main() -> int:
-    print("Running tests one-by-one (no subprocess timeout).\n")
+def run_suite(title: str, tests: list[tuple[str, str]]) -> tuple[int, int]:
+    print(f"\n{'=' * 72}\n{title}\n{'=' * 72}\n")
     match_exit_count = 0
     match_tag_count = 0
-    for name, program in TESTS:
+    for name, program in tests:
         my_res = run_one(["python", "typechecker.py"], program, name, "my_typechecker")
         ref_res = run_one(
             ["docker", "run", "-i", "--rm", "fizruk/stella", "typecheck"],
@@ -377,10 +481,17 @@ def main() -> int:
             match_tag_count += 1
         print("-" * 72)
 
-    print("SUMMARY")
-    print(f"  total tests: {len(TESTS)}")
-    print(f"  exit match: {match_exit_count}/{len(TESTS)}")
-    print(f"  error tag match: {match_tag_count}/{len(TESTS)}")
+    print(f"SUMMARY ({title})")
+    print(f"  total tests: {len(tests)}")
+    print(f"  exit match: {match_exit_count}/{len(tests)}")
+    print(f"  error tag match: {match_tag_count}/{len(tests)}")
+    return match_exit_count, match_tag_count
+
+
+def main() -> int:
+    print("Running tests one-by-one (no subprocess timeout).\n")
+    run_suite("Stage 1 (core)", TESTS)
+    run_suite("Stage 2", TESTS_STAGE2)
     return 0
 
 

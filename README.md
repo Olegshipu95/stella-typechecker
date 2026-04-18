@@ -1,16 +1,11 @@
-# Проект ЯПССТ 2026. Этап 1
+# Проект ЯПССТ: тайпчекер Stella (этапы 1 и 2)
 
 ## Описание
 
 Реализовал Олег Шипулин
 
-Реализация тайпчекера для языка Stella в рамках первого этапа проекта по курсу
-«Языки программирования. Семантика и системы типов».
-
-## Использованный стек
-
-- **Язык реализации:** Python 3
-- **Парсинг:** ANTLR4 (готовые грамматики `stellaLexer.g4` и `stellaParser.g4`)
+Реализация тайпчекера для языка Stella по курсу
+«Языки программирования. Семантика и системы типов» (этап 1 и этап 2 по заданию).
 
 ---
 
@@ -63,6 +58,28 @@
 - `ERROR_INCORRECT_NUMBER_OF_ARGUMENTS`
 - `ERROR_UNEXPECTED_NUMBER_OF_PARAMETERS_IN_LAMBDA`
 
+### Этап 2 (ветка `stage-2`)
+
+Реализовано по [ЯПССТ 2025. Проект. Этап 2.pdf](ЯПССТ%202025.%20Проект.%20Этап%202.pdf):
+
+- все обязательные конструкции этапа 1;
+- `#sequencing` (`e1 ; e2`);
+- `#references` (`&T`, `new`, `*`, `:=`, адреса памяти);
+- `#panic` (`panic!`);
+- `#exceptions` и `#exception-type-declaration` (`throw`, `try`/`with`, `try`/`catch`);
+- `#structural-subtyping` (подтипизация только если расширение объявлено в программе);
+- `#type-cast` (`cast as`);
+- `#top-type`, `#bottom-type`;
+- `#ambiguous-type-as-bottom` (неоднозначности через `Bot` вместо части ошибок).
+
+Коды ошибок этапа 2: `ERROR_EXCEPTION_TYPE_NOT_DECLARED`, `ERROR_AMBIGUOUS_THROW_TYPE`,
+`ERROR_AMBIGUOUS_REFERENCE_TYPE`, `ERROR_AMBIGUOUS_PANIC_TYPE`, `ERROR_NOT_A_REFERENCE`,
+`ERROR_UNEXPECTED_MEMORY_ADDRESS`, `ERROR_UNEXPECTED_REFERENCE`, `ERROR_UNEXPECTED_SUBTYPE`,
+а также при дубликате `exception type`: `ERROR_DUPLICATE_EXCEPTION_TYPE`.
+
+Дополнительно (баллы в ТЗ): `#try-cast-as` и образец `#type-cast-patterns` (`PatternCastAs`) —
+базовая проверка типов в тайпчекере; `#open-variant-exceptions` не реализованы.
+
 ---
 
 ## Процесс сборки
@@ -73,16 +90,57 @@
 python -m pip install -r requirements.txt
 ```
 
-### 3) Сборка/генерация через Makefile
+Эквивалент через Makefile:
 
-В проекте есть `Makefile` с целями:
+```powershell
+make install
+```
 
-- `make install` — установить зависимости
-- `make generate` — пересобрать ANTLR-парсер
-- `make test` — запустить все тесты
-- `make test-core` — сравнение с эталоном в Docker
-- `make test-optional` — тесты необязательных расширений
-- `make compare` — алиас для сравнения с эталоном
+### 2) Генерация парсера ANTLR
+
+Если в репозитории нет сгенерированных `stellaLexer.py`, `stellaParser.py` и связанных файлов, их нужно получить из грамматик `stellaLexer.g4` и `stellaParser.g4`.
+
+Требования: **Java** и JAR **ANTLR 4** в корне проекта — по умолчанию ожидается файл `antlr-4.13.2-complete.jar`.
+
+```powershell
+make generate
+```
+
+Другая версия Python или другое имя JAR:
+
+```powershell
+make PYTHON=python3 generate
+make generate ANTLR_JAR=antlr-4.13.2-complete.jar
+```
+
+Удалить сгенерированные артефакты ANTLR (перед чистой перегенерацией):
+
+```powershell
+make clean
+```
+
+### 3) Makefile: список целей
+
+В корне проекта лежит `Makefile`. Краткая справка по целям:
+
+```powershell
+make help
+```
+
+| Цель | Действие |
+|------|----------|
+| `make install` | `pip install -r requirements.txt` |
+| `make generate` | Пересборка парсера из `.g4` (нужны Java и `$(ANTLR_JAR)`) |
+| `make clean` | Удаление сгенерированных `stellaLexer.py`, `stellaParser.py` и т.п. |
+| `make test` | Полный прогон: подряд `test-core`, затем `test-optional`, затем `test-stage2` |
+| `make test-core` | `compare_with_reference.py`: локальный тайпчекер и эталон в Docker (`fizruk/stella`), программы этапа 1 и этапа 2 |
+| `make test-optional` | `test_optional_extensions.py` (необязательные расширения этапа 1) |
+| `make test-stage2` | `test_stage2.py` (обязательные сценарии этапа 2) |
+| `make compare` | То же, что `make test-core` |
+
+Для `make test-core` и `make compare` нужен установленный **Docker** и доступ к образу `fizruk/stella` (первый запуск может занять время из‑за загрузки образа).
+
+
 
 ---
 
@@ -90,8 +148,10 @@ python -m pip install -r requirements.txt
 
 
 ```powershell
-python .\typechecker.py < .\program.stella
+Get-Content .\program.stella | python .\typechecker.py
 ```
+
+В классической `cmd.exe` можно передать файл как stdin так: `python typechecker.py < program.stella`.
 
 Коды выхода:
 
@@ -154,9 +214,11 @@ fn main(n : Nat) -> Nat {
 - запускает каждый тест до естественного завершения процесса;
 - сравнивает коды завершения и первый найденный `ERROR_*` тег.
 
-### Набор тестов (29 штук)
+### Набор тестов (`compare_with_reference.py`)
 
-Покрытие тестов:
+В скрипте два блока: программы **этапа 1** (ядро и расширения из первого набора) и программы **этапа 2**. Итоговая сводка в конце вывода показывает совпадение кодов выхода и первого тега `ERROR_*` с образом Docker `fizruk/stella`.
+
+Покрытие тестов этапа 1:
 
 - успешные кейсы ядра: `succ`, `if`, `Nat::rec`, лямбда/применение;
 - ошибки ядра: `ERROR_MISSING_MAIN`, `ERROR_UNDEFINED_VARIABLE`, `ERROR_NOT_A_FUNCTION`;
@@ -174,7 +236,21 @@ fn main(n : Nat) -> Nat {
 python .\compare_with_reference.py
 ```
 
-Скрипт печатает подробный отчет по каждому тесту и сводку в конце.
+или:
+
+```powershell
+make test-core
+```
+
+Скрипт печатает подробный отчёт по каждому тесту и сводку в конце (отдельно для этапа 1 и этапа 2).
+
+Полный набор всех автоматических тестов проекта:
+
+```powershell
+make test
+```
+
+(последовательно: сравнение с Docker, необязательные расширения этапа 1, сценарии этапа 2.)
 
 ### Тесты для необязательных расширений
 
@@ -198,6 +274,22 @@ python .\test_optional_extensions.py
 
 ```powershell
 make test-optional
+```
+
+### Тесты этапа 2 (`test_stage2.py`)
+
+Сценарии из задания этапа 2 (ссылки, исключения, приведения типов, `#ambiguous-type-as-bottom` и т.д.) без Docker.
+
+Запуск:
+
+```powershell
+python .\test_stage2.py
+```
+
+или:
+
+```powershell
+make test-stage2
 ```
 
 ---

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import sys
 from dataclasses import dataclass
-from typing import Dict, Optional, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 from antlr4 import CommonTokenStream, InputStream
 from antlr4.error.ErrorListener import ErrorListener
@@ -94,6 +94,32 @@ class RefType(Type):
     inner: Type
 
 
+@dataclass(frozen=True)
+class MetaVarType(Type):
+    id: int
+
+
+@dataclass(frozen=True)
+class TypeParamType(Type):
+    name: str
+
+
+@dataclass(frozen=True)
+class ForAllType(Type):
+    params: Tuple[str, ...]
+    body: Type
+
+
+class UnifyError(Exception):
+    pass
+
+
+class OccursCheckError(Exception):
+    def __init__(self, var_id: int, ty: Type):
+        self.var_id = var_id
+        self.ty = ty
+
+
 def type_to_str(t: Type) -> str:
     if isinstance(t, BoolType):
         return "Bool"
@@ -119,7 +145,244 @@ def type_to_str(t: Type) -> str:
         return "<| " + ", ".join(f"{k}: {type_to_str(v)}" for k, v in t.fields) + " |>"
     if isinstance(t, RefType):
         return f"&{type_to_str(t.inner)}"
+    if isinstance(t, MetaVarType):
+        return f"?T{t.id}"
+    if isinstance(t, TypeParamType):
+        return t.name
+    if isinstance(t, ForAllType):
+        if len(t.params) == 0:
+            return type_to_str(t.body)
+        return "forall " + " ".join(t.params) + ". " + type_to_str(t.body)
     return "<unknown>"
+
+
+def substitute_type(ty: Type, mapping: Dict[str, Type]) -> Type:
+    if isinstance(ty, TypeParamType):
+        return mapping.get(ty.name, ty)
+    if isinstance(ty, MetaVarType):
+        return ty
+    if isinstance(ty, BoolType):
+        return BoolType()
+    if isinstance(ty, NatType):
+        return NatType()
+    if isinstance(ty, UnitType):
+        return UnitType()
+    if isinstance(ty, TopType):
+        return TopType()
+    if isinstance(ty, BottomType):
+        return BottomType()
+    if isinstance(ty, FunType):
+        return FunType(
+            tuple(substitute_type(x, mapping) for x in ty.params),
+            substitute_type(ty.result, mapping),
+        )
+    if isinstance(ty, TupleType):
+        return TupleType(tuple(substitute_type(x, mapping) for x in ty.elements))
+    if isinstance(ty, RecordType):
+        return RecordType(tuple((k, substitute_type(v, mapping)) for k, v in ty.fields))
+    if isinstance(ty, SumType):
+        return SumType(substitute_type(ty.left, mapping), substitute_type(ty.right, mapping))
+    if isinstance(ty, ListType):
+        return ListType(substitute_type(ty.element, mapping))
+    if isinstance(ty, VariantType):
+        return VariantType(tuple((k, substitute_type(v, mapping)) for k, v in ty.fields))
+    if isinstance(ty, RefType):
+        return RefType(substitute_type(ty.inner, mapping))
+    if isinstance(ty, ForAllType):
+        new_map = {k: v for k, v in mapping.items() if k not in ty.params}
+        return ForAllType(ty.params, substitute_type(ty.body, new_map))
+    return ty
+
+
+class Unifier:
+    def __init__(self) -> None:
+        self.subst: Dict[int, Type] = {}
+        self.type_subst: Dict[str, Type] = {}
+
+    def apply(self, ty: Type) -> Type:
+        if isinstance(ty, MetaVarType):
+            if ty.id in self.subst:
+                return self.apply(self.subst[ty.id])
+            return ty
+        if isinstance(ty, TypeParamType):
+            if ty.name in self.type_subst:
+                return self.apply(self.type_subst[ty.name])
+            return ty
+        if isinstance(ty, BoolType):
+            return BoolType()
+        if isinstance(ty, NatType):
+            return NatType()
+        if isinstance(ty, UnitType):
+            return UnitType()
+        if isinstance(ty, TopType):
+            return TopType()
+        if isinstance(ty, BottomType):
+            return BottomType()
+        if isinstance(ty, TypeParamType):
+            return ty
+        if isinstance(ty, ForAllType):
+            return ForAllType(ty.params, self.apply(ty.body))
+        if isinstance(ty, FunType):
+            return FunType(
+                tuple(self.apply(x) for x in ty.params),
+                self.apply(ty.result),
+            )
+        if isinstance(ty, TupleType):
+            return TupleType(tuple(self.apply(x) for x in ty.elements))
+        if isinstance(ty, RecordType):
+            return RecordType(tuple((k, self.apply(v)) for k, v in ty.fields))
+        if isinstance(ty, SumType):
+            return SumType(self.apply(ty.left), self.apply(ty.right))
+        if isinstance(ty, ListType):
+            return ListType(self.apply(ty.element))
+        if isinstance(ty, VariantType):
+            return VariantType(tuple((k, self.apply(v)) for k, v in ty.fields))
+        if isinstance(ty, RefType):
+            return RefType(self.apply(ty.inner))
+        return ty
+
+    def occurs(self, var_id: int, ty: Type) -> bool:
+        ty = self.apply(ty)
+        if isinstance(ty, MetaVarType):
+            return ty.id == var_id
+        if isinstance(ty, (BoolType, NatType, UnitType, TopType, BottomType, TypeParamType)):
+            return False
+        if isinstance(ty, ForAllType):
+            return self.occurs(var_id, ty.body)
+        if isinstance(ty, FunType):
+            return any(self.occurs(var_id, x) for x in ty.params) or self.occurs(var_id, ty.result)
+        if isinstance(ty, TupleType):
+            return any(self.occurs(var_id, x) for x in ty.elements)
+        if isinstance(ty, RecordType):
+            return any(self.occurs(var_id, v) for _, v in ty.fields)
+        if isinstance(ty, SumType):
+            return self.occurs(var_id, ty.left) or self.occurs(var_id, ty.right)
+        if isinstance(ty, ListType):
+            return self.occurs(var_id, ty.element)
+        if isinstance(ty, VariantType):
+            return any(self.occurs(var_id, v) for _, v in ty.fields)
+        if isinstance(ty, RefType):
+            return self.occurs(var_id, ty.inner)
+        return False
+
+    def bind(self, var_id: int, ty: Type) -> None:
+        ty = self.apply(ty)
+        if isinstance(ty, MetaVarType) and ty.id == var_id:
+            return
+        if self.occurs(var_id, ty):
+            raise OccursCheckError(var_id, ty)
+        self.subst[var_id] = ty
+
+    def bind_type_param(self, name: str, ty: Type) -> None:
+        ty = self.apply(ty)
+        if isinstance(ty, TypeParamType) and ty.name == name:
+            return
+        if self.occurs_type_param(name, ty):
+            raise OccursCheckError(-1, ty)
+        self.type_subst[name] = ty
+
+    def occurs_type_param(self, name: str, ty: Type) -> bool:
+        ty = self.apply(ty)
+        if isinstance(ty, TypeParamType):
+            return ty.name == name
+        if isinstance(ty, MetaVarType):
+            return False
+        if isinstance(ty, (BoolType, NatType, UnitType, TopType, BottomType)):
+            return False
+        if isinstance(ty, ForAllType):
+            return self.occurs_type_param(name, ty.body)
+        if isinstance(ty, FunType):
+            return any(self.occurs_type_param(name, x) for x in ty.params) or self.occurs_type_param(
+                name, ty.result
+            )
+        if isinstance(ty, TupleType):
+            return any(self.occurs_type_param(name, x) for x in ty.elements)
+        if isinstance(ty, RecordType):
+            return any(self.occurs_type_param(name, v) for _, v in ty.fields)
+        if isinstance(ty, SumType):
+            return self.occurs_type_param(name, ty.left) or self.occurs_type_param(name, ty.right)
+        if isinstance(ty, ListType):
+            return self.occurs_type_param(name, ty.element)
+        if isinstance(ty, VariantType):
+            return any(self.occurs_type_param(name, v) for _, v in ty.fields)
+        if isinstance(ty, RefType):
+            return self.occurs_type_param(name, ty.inner)
+        return False
+
+    def unify(self, t1: Type, t2: Type) -> None:
+        t1 = self.apply(t1)
+        t2 = self.apply(t2)
+        if isinstance(t1, MetaVarType):
+            self.bind(t1.id, t2)
+            return
+        if isinstance(t2, MetaVarType):
+            self.bind(t2.id, t1)
+            return
+        if isinstance(t1, TypeParamType):
+            if isinstance(t2, TypeParamType) and t1.name == t2.name:
+                return
+            self.bind_type_param(t1.name, t2)
+            return
+        if isinstance(t2, TypeParamType):
+            self.bind_type_param(t2.name, t1)
+            return
+        if type(t1) is not type(t2):
+            raise UnifyError()
+        if isinstance(t1, BoolType):
+            return
+        if isinstance(t1, NatType):
+            return
+        if isinstance(t1, UnitType):
+            return
+        if isinstance(t1, TopType):
+            return
+        if isinstance(t1, BottomType):
+            return
+        if isinstance(t1, TypeParamType):
+            if t1.name != t2.name:
+                raise UnifyError()
+            return
+        if isinstance(t1, ForAllType):
+            if t1.params != t2.params:
+                raise UnifyError()
+            self.unify(t1.body, t2.body)
+            return
+        if isinstance(t1, FunType):
+            if len(t1.params) != len(t2.params):
+                raise UnifyError()
+            for a, b in zip(t1.params, t2.params):
+                self.unify(a, b)
+            self.unify(t1.result, t2.result)
+            return
+        if isinstance(t1, TupleType):
+            if len(t1.elements) != len(t2.elements):
+                raise UnifyError()
+            for a, b in zip(t1.elements, t2.elements):
+                self.unify(a, b)
+            return
+        if isinstance(t1, RecordType):
+            if dict(t1.fields) != dict(t2.fields):
+                raise UnifyError()
+            for k in dict(t1.fields):
+                self.unify(dict(t1.fields)[k], dict(t2.fields)[k])
+            return
+        if isinstance(t1, SumType):
+            self.unify(t1.left, t2.left)
+            self.unify(t1.right, t2.right)
+            return
+        if isinstance(t1, ListType):
+            self.unify(t1.element, t2.element)
+            return
+        if isinstance(t1, VariantType):
+            if dict(t1.fields) != dict(t2.fields):
+                raise UnifyError()
+            for k in dict(t1.fields):
+                self.unify(dict(t1.fields)[k], dict(t2.fields)[k])
+            return
+        if isinstance(t1, RefType):
+            self.unify(t1.inner, t2.inner)
+            return
+        raise UnifyError()
 
 
 def fail(code: str, msg: str) -> None:
@@ -128,11 +391,16 @@ def fail(code: str, msg: str) -> None:
 
 class TypeChecker:
     def __init__(self):
-        self.functions: Dict[str, FunType] = {}
+        self.functions: Dict[str, Type] = {}
         self.extensions: Set[str] = set()
         self.structural_subtyping: bool = False
         self.ambiguous_as_bot: bool = False
+        self.type_reconstruction: bool = False
+        self.universal_types: bool = False
         self.exception_type: Optional[Type] = None
+        self.type_params: Dict[str, Type] = {}
+        self.meta_counter: int = 0
+        self.constraints: List[Tuple[Type, Type, str]] = []
 
     def collect_extensions(self, prg) -> None:
         p = stellaParser
@@ -144,6 +412,116 @@ class TypeChecker:
         self.extensions = names
         self.structural_subtyping = "#structural-subtyping" in names
         self.ambiguous_as_bot = "#ambiguous-type-as-bottom" in names
+        self.type_reconstruction = "#type-reconstruction" in names
+        self.universal_types = "#universal-types" in names
+
+    def fresh_meta(self) -> MetaVarType:
+        self.meta_counter += 1
+        return MetaVarType(self.meta_counter)
+
+    def constrain(self, expected: Type, actual: Type, expr_text: str) -> None:
+        if self.type_reconstruction:
+            self.constraints.append((expected, actual, expr_text))
+        else:
+            self._ensure_eq_direct(actual, expected, expr_text)
+
+    def solve_constraints(self) -> None:
+        u = Unifier()
+        for expected, actual, ctx in self.constraints:
+            try:
+                u.unify(expected, actual)
+            except OccursCheckError as e:
+                fail(
+                    "ERROR_OCCURS_CHECK_INFINITE_TYPE",
+                    "variable type\n"
+                    + type_to_str(MetaVarType(e.var_id))
+                    + "\noccurs in\n"
+                    + type_to_str(e.ty)
+                    + "\nwhen checking\n"
+                    + ctx,
+                )
+            except UnifyError:
+                fail(
+                    "ERROR_UNEXPECTED_TYPE_FOR_EXPRESSION",
+                    "при попытке унифицировать ожидаемый тип\n"
+                    + type_to_str(expected)
+                    + "\nс полученным типом\n"
+                    + type_to_str(actual)
+                    + "\nпри проверке выражения\n"
+                    + ctx,
+                )
+
+    def is_instance_of_forall(self, actual: Type, scheme: ForAllType) -> bool:
+        saved = dict(self.type_params)
+        try:
+            for name in scheme.params:
+                self.type_params[name] = TypeParamType(name)
+            mapping = {n: TypeParamType(n) for n in scheme.params}
+            expected_body = substitute_type(scheme.body, mapping)
+            if isinstance(actual, ForAllType) and actual.params == scheme.params:
+                actual_body = substitute_type(actual.body, mapping)
+            else:
+                actual_body = actual
+            u = Unifier()
+            u.unify(actual_body, expected_body)
+            return True
+        except (UnifyError, OccursCheckError):
+            return False
+        finally:
+            self.type_params = saved
+
+    def instantiate_forall_from_value_use(
+        self, scheme: ForAllType, arg_types: Tuple[Type, ...]
+    ) -> Type:
+        saved = dict(self.type_params)
+        try:
+            for name in scheme.params:
+                self.type_params[name] = TypeParamType(name)
+            mapping = {n: TypeParamType(n) for n in scheme.params}
+            mono = substitute_type(scheme.body, mapping)
+            if not isinstance(mono, FunType):
+                fail("ERROR_NOT_A_FUNCTION", "Cannot apply a non-function polymorphic value")
+            u = Unifier()
+            for i, at in enumerate(arg_types):
+                if i >= len(mono.params):
+                    break
+                pt = mono.params[i]
+                if isinstance(pt, ForAllType):
+                    if not self.is_instance_of_forall(at, pt):
+                        fail(
+                            "ERROR_UNEXPECTED_TYPE_FOR_EXPRESSION",
+                            f"argument type {type_to_str(at)} does not match {type_to_str(pt)}",
+                        )
+                else:
+                    u.unify(pt, at)
+            final_map = dict(mapping)
+            final_map.update(u.type_subst)
+            return substitute_type(scheme.body, final_map)
+        finally:
+            self.type_params = saved
+
+    def instantiate_forall(self, scheme: ForAllType, args: Tuple[Type, ...]) -> Type:
+        if len(args) != len(scheme.params):
+            fail(
+                "ERROR_INCORRECT_NUMBER_OF_TYPE_ARGUMENTS",
+                f"Expected {len(scheme.params)} type arguments, got {len(args)}",
+            )
+        mapping = dict(zip(scheme.params, args))
+        return substitute_type(scheme.body, mapping)
+
+    def wrap_forall(self, names: Tuple[str, ...], ty: Type) -> Type:
+        if not names:
+            return ty
+        return ForAllType(names, ty)
+
+    def peel_forall_expected(self, names: Tuple[str, ...], expected: Optional[Type]) -> Optional[Type]:
+        if expected is None or not isinstance(expected, ForAllType):
+            return expected
+        if len(names) > len(expected.params):
+            return expected
+        if expected.params[: len(names)] != names:
+            return expected
+        return expected.body
 
     def parse_type(self, tctx) -> Type:
         p = stellaParser
@@ -194,8 +572,35 @@ class TypeChecker:
                 seen.add(label)
                 out.append((label, self.parse_type(f.type_)))
             return VariantType(tuple(out))
+        if isinstance(tctx, p.TypeAutoContext):
+            if not self.type_reconstruction:
+                fail(
+                    "ERROR_UNEXPECTED_TYPE_FOR_EXPRESSION",
+                    "type auto requires extension #type-reconstruction",
+                )
+            return self.fresh_meta()
+        if isinstance(tctx, p.TypeForAllContext):
+            if not self.universal_types:
+                fail(
+                    "ERROR_UNEXPECTED_TYPE_FOR_EXPRESSION",
+                    "forall types require extension #universal-types",
+                )
+            names = tuple(x.text for x in tctx.types)
+            if len(names) != len(set(names)):
+                fail("ERROR_DUPLICATE_TYPE_PARAMETER", "Duplicate type parameter in forall")
+            saved = dict(self.type_params)
+            for n in names:
+                self.type_params[n] = TypeParamType(n)
+            body = self.parse_type(tctx.type_)
+            self.type_params = saved
+            return self.wrap_forall(names, body)
         if isinstance(tctx, p.TypeVarContext):
-            fail("ERROR_UNEXPECTED_TYPE_FOR_EXPRESSION", f"Unsupported type variable: {tctx.getText()}")
+            name = tctx.name.text
+            if not self.universal_types:
+                fail("ERROR_UNEXPECTED_TYPE_FOR_EXPRESSION", f"Unsupported type variable: {name}")
+            if name not in self.type_params:
+                fail("ERROR_UNDEFINED_TYPE_VARIABLE", f"Undefined type variable: {name}")
+            return self.type_params[name]
         fail("ERROR_UNEXPECTED_TYPE_FOR_EXPRESSION", f"Unsupported type: {tctx.getText()}")
 
     def is_subtype(self, sub: Type, sup: Type) -> bool:
@@ -244,6 +649,9 @@ class TypeChecker:
         return sub == sup
 
     def ensure_subtype(self, actual: Type, expected: Type, expr_text: str) -> None:
+        if self.type_reconstruction and not self.structural_subtyping:
+            self.constrain(expected, actual, expr_text)
+            return
         if self.is_subtype(actual, expected):
             return
         if self.structural_subtyping:
@@ -266,7 +674,7 @@ class TypeChecker:
             + expr_text,
         )
 
-    def ensure_eq(self, actual: Type, expected: Type, expr_text: str) -> None:
+    def _ensure_eq_direct(self, actual: Type, expected: Type, expr_text: str) -> None:
         if actual != expected:
             fail(
                 "ERROR_UNEXPECTED_TYPE_FOR_EXPRESSION",
@@ -278,10 +686,19 @@ class TypeChecker:
                 + expr_text,
             )
 
+    def ensure_eq(self, actual: Type, expected: Type, expr_text: str) -> None:
+        if self.type_reconstruction:
+            self.constrain(expected, actual, expr_text)
+        else:
+            self._ensure_eq_direct(actual, expected, expr_text)
+
     def cast_compatible(self, src: Type, dst: Type) -> bool:
         if not self.structural_subtyping:
             return src == dst
         return self.is_subtype(src, dst) or self.is_subtype(dst, src)
+
+    def _register_function_type(self, name: str, param_t: Tuple[Type, ...], ret_t: Type) -> Type:
+        return FunType(param_t, ret_t)
 
     def check_program(self, prg) -> None:
         p = stellaParser
@@ -295,6 +712,36 @@ class TypeChecker:
 
         main_exists = False
         for d in prg.decl():
+            if isinstance(d, p.DeclFunGenericContext):
+                if not self.universal_types:
+                    fail(
+                        "ERROR_UNEXPECTED_TYPE_FOR_EXPRESSION",
+                        "generic functions require extension #universal-types",
+                    )
+                name = d.name.text
+                if name in self.functions:
+                    fail("ERROR_DUPLICATE_FUNCTION_DECLARATION", f"Duplicate function declaration: {name}")
+                if d.returnType is None:
+                    fail("ERROR_UNEXPECTED_TYPE_FOR_EXPRESSION", f"Function {name} must have explicit return type")
+                generic_names = tuple(g.text for g in d.generics)
+                if len(generic_names) != len(set(generic_names)):
+                    fail("ERROR_DUPLICATE_TYPE_PARAMETER", "Duplicate type parameter in generic declaration")
+                saved = dict(self.type_params)
+                for gn in generic_names:
+                    self.type_params[gn] = TypeParamType(gn)
+                param_t = tuple(self.parse_type(x.paramType) for x in d.paramDecls)
+                ret_t = self.parse_type(d.returnType)
+                self.type_params = saved
+                ft = self._register_function_type(name, param_t, ret_t)
+                self.functions[name] = self.wrap_forall(generic_names, ft)
+                if name == "main":
+                    main_exists = True
+                    if len(d.paramDecls) != 1:
+                        fail(
+                            "ERROR_INCORRECT_ARITY_OF_MAIN",
+                            f"main must have exactly one parameter, got {len(d.paramDecls)}",
+                        )
+                continue
             if not isinstance(d, p.DeclFunContext):
                 continue
             name = d.name.text
@@ -304,7 +751,7 @@ class TypeChecker:
                 fail("ERROR_UNEXPECTED_TYPE_FOR_EXPRESSION", f"Function {name} must have explicit return type")
             param_t = tuple(self.parse_type(x.paramType) for x in d.paramDecls)
             ret_t = self.parse_type(d.returnType)
-            self.functions[name] = FunType(param_t, ret_t)
+            self.functions[name] = self._register_function_type(name, param_t, ret_t)
             if name == "main":
                 main_exists = True
                 if len(d.paramDecls) != 1:
@@ -316,8 +763,23 @@ class TypeChecker:
             fail("ERROR_MISSING_MAIN", "Function main is missing")
 
         for d in prg.decl():
-            if isinstance(d, p.DeclFunContext):
+            if isinstance(d, p.DeclFunGenericContext):
+                self.check_function_generic(d, dict(self.functions))
+            elif isinstance(d, p.DeclFunContext):
                 self.check_function(d, dict(self.functions))
+
+        if self.type_reconstruction:
+            self.solve_constraints()
+
+    def check_function_generic(self, d, global_env: Dict[str, Type]) -> None:
+        generic_names = tuple(g.text for g in d.generics)
+        saved = dict(self.type_params)
+        for gn in generic_names:
+            self.type_params[gn] = TypeParamType(gn)
+        try:
+            self.check_function(d, global_env)
+        finally:
+            self.type_params = saved
 
     def check_function(self, d, global_env: Dict[str, Type]) -> None:
         param_types = [self.parse_type(x.paramType) for x in d.paramDecls]
@@ -326,8 +788,28 @@ class TypeChecker:
         for i, param in enumerate(d.paramDecls):
             env[param.name.text] = param_types[i]
 
-        local_funcs: Dict[str, FunType] = {}
+        local_funcs: Dict[str, Type] = {}
         for local_decl in d.localDecls:
+            if isinstance(local_decl, stellaParser.DeclFunGenericContext):
+                if not self.universal_types:
+                    fail(
+                        "ERROR_UNEXPECTED_TYPE_FOR_EXPRESSION",
+                        "generic functions require extension #universal-types",
+                    )
+                lname = local_decl.name.text
+                if lname in local_funcs or lname in self.functions:
+                    fail("ERROR_DUPLICATE_FUNCTION_DECLARATION", f"Duplicate function declaration: {lname}")
+                if local_decl.returnType is None:
+                    fail("ERROR_UNEXPECTED_TYPE_FOR_EXPRESSION", f"Function {lname} must have explicit return type")
+                gnames = tuple(g.text for g in local_decl.generics)
+                saved = dict(self.type_params)
+                for gn in gnames:
+                    self.type_params[gn] = TypeParamType(gn)
+                lparams = tuple(self.parse_type(x.paramType) for x in local_decl.paramDecls)
+                lret = self.parse_type(local_decl.returnType)
+                self.type_params = saved
+                local_funcs[lname] = self.wrap_forall(gnames, FunType(lparams, lret))
+                continue
             if not isinstance(local_decl, stellaParser.DeclFunContext):
                 continue
             lname = local_decl.name.text
@@ -341,7 +823,9 @@ class TypeChecker:
 
         env.update(local_funcs)
         for local_decl in d.localDecls:
-            if isinstance(local_decl, stellaParser.DeclFunContext):
+            if isinstance(local_decl, stellaParser.DeclFunGenericContext):
+                self.check_function_generic(local_decl, env)
+            elif isinstance(local_decl, stellaParser.DeclFunContext):
                 self.check_function(local_decl, env)
         body_t = self.infer_expr(d.returnExpr, env, ret_t)
         self.ensure_subtype(body_t, ret_t, d.returnExpr.getText())
@@ -500,9 +984,48 @@ class TypeChecker:
             expected_step = FunType((NatType(),), FunType((t0,), t0))
             self.ensure_subtype(step_t, expected_step, e.step.getText())
             return t0
+        if isinstance(e, p.TypeApplicationContext):
+            if not self.universal_types:
+                fail(
+                    "ERROR_UNEXPECTED_TYPE_FOR_EXPRESSION",
+                    "type application requires extension #universal-types",
+                )
+            tfun = self.infer_expr(e.fun, env)
+            if not isinstance(tfun, ForAllType):
+                fail(
+                    "ERROR_NOT_A_GENERIC_FUNCTION",
+                    f"Expression is not a generic function: {e.fun.getText()} (type {type_to_str(tfun)})",
+                )
+            type_args = tuple(self.parse_type(x) for x in e.types)
+            return self.instantiate_forall(tfun, type_args)
+        if isinstance(e, p.TypeAbstractionContext):
+            if not self.universal_types:
+                fail(
+                    "ERROR_UNEXPECTED_TYPE_FOR_EXPRESSION",
+                    "type abstraction requires extension #universal-types",
+                )
+            names = tuple(g.text for g in e.generics)
+            if len(names) != len(set(names)):
+                fail("ERROR_DUPLICATE_TYPE_PARAMETER", "Duplicate type parameter in type abstraction")
+            saved = dict(self.type_params)
+            for n in names:
+                self.type_params[n] = TypeParamType(n)
+            inner_expected = self.peel_forall_expected(names, expected)
+            inner_t = self.infer_expr(e.expr_, env, inner_expected)
+            self.type_params = saved
+            return self.wrap_forall(names, inner_t)
         if isinstance(e, p.AbstractionContext):
             if expected is not None and not isinstance(expected, FunType):
-                fail("ERROR_UNEXPECTED_LAMBDA", f"Lambda has non-function expected type: {type_to_str(expected)}")
+                if self.type_reconstruction:
+                    res_meta = self.fresh_meta()
+                    fun_meta = FunType(
+                        tuple(self.parse_type(x.paramType) for x in e.paramDecls),
+                        res_meta,
+                    )
+                    self.constrain(expected, fun_meta, e.getText())
+                    expected = fun_meta
+                else:
+                    fail("ERROR_UNEXPECTED_LAMBDA", f"Lambda has non-function expected type: {type_to_str(expected)}")
             anns = [self.parse_type(x.paramType) for x in e.paramDecls]
             if isinstance(expected, FunType) and len(anns) != len(expected.params):
                 fail(
@@ -511,7 +1034,9 @@ class TypeChecker:
                 )
             if isinstance(expected, FunType):
                 for i, ann in enumerate(anns):
-                    if ann != expected.params[i]:
+                    if self.type_reconstruction:
+                        self.constrain(expected.params[i], ann, e.paramDecls[i].getText())
+                    elif ann != expected.params[i]:
                         fail(
                             "ERROR_UNEXPECTED_TYPE_FOR_PARAMETER",
                             f"Unexpected parameter type: expected {type_to_str(expected.params[i])}, got {type_to_str(ann)}",
@@ -526,7 +1051,16 @@ class TypeChecker:
             return FunType(tuple(anns), body_t)
         if isinstance(e, p.ApplicationContext):
             tfun = self.infer_expr(e.fun, env)
+            arg_types: List[Type] = [self.infer_expr(arg, env) for arg in e.args] if e.args else []
+            if isinstance(tfun, ForAllType) and arg_types:
+                tfun = self.instantiate_forall_from_value_use(tfun, tuple(arg_types))
+            elif isinstance(tfun, ForAllType):
+                fail("ERROR_NOT_A_FUNCTION", f"Expression is not a function: {e.fun.getText()}")
             if not isinstance(tfun, FunType):
+                if self.type_reconstruction and e.args and isinstance(tfun, MetaVarType):
+                    res = self.fresh_meta()
+                    self.constrain(tfun, FunType(tuple(arg_types), res), e.fun.getText())
+                    return res
                 fail("ERROR_NOT_A_FUNCTION", f"Expression is not a function: {e.fun.getText()}")
             if len(e.args) != len(tfun.params):
                 fail(
@@ -534,8 +1068,29 @@ class TypeChecker:
                     f"Function expects {len(tfun.params)} args, got {len(e.args)}",
                 )
             for i, arg in enumerate(e.args):
-                targ = self.infer_expr(arg, env, tfun.params[i])
-                self.ensure_subtype(targ, tfun.params[i], arg.getText())
+                param_t = tfun.params[i]
+                targ = arg_types[i]
+                if isinstance(param_t, ForAllType):
+                    if isinstance(targ, FunType):
+                        fail(
+                            "ERROR_UNEXPECTED_LAMBDA",
+                            "expected an expression of a non-function type\n"
+                            + type_to_str(param_t)
+                            + "\nbut got an anonymous function\n"
+                            + arg.getText(),
+                        )
+                    if not self.is_instance_of_forall(targ, param_t):
+                        fail(
+                            "ERROR_UNEXPECTED_TYPE_FOR_EXPRESSION",
+                            "expected type\n"
+                            + type_to_str(param_t)
+                            + "\nbut got\n"
+                            + type_to_str(targ)
+                            + "\nfor expression\n"
+                            + arg.getText(),
+                        )
+                else:
+                    self.ensure_subtype(targ, param_t, arg.getText())
             return tfun.result
         if isinstance(e, p.TypeAscContext):
             t = self.parse_type(e.type_)
@@ -612,6 +1167,10 @@ class TypeChecker:
             return fmap[lbl]
         if isinstance(e, p.InlContext):
             if expected is None:
+                if self.type_reconstruction:
+                    lt = self.infer_expr(e.expr_, env, None)
+                    rt = self.fresh_meta()
+                    return SumType(lt, rt)
                 if self.ambiguous_as_bot:
                     lt = self.infer_expr(e.expr_, env, None)
                     return SumType(lt, BottomType())
@@ -623,6 +1182,10 @@ class TypeChecker:
             return expected
         if isinstance(e, p.InrContext):
             if expected is None:
+                if self.type_reconstruction:
+                    rt = self.infer_expr(e.expr_, env, None)
+                    lt = self.fresh_meta()
+                    return SumType(lt, rt)
                 if self.ambiguous_as_bot:
                     rt = self.infer_expr(e.expr_, env, None)
                     return SumType(BottomType(), rt)
@@ -672,6 +1235,8 @@ class TypeChecker:
         if isinstance(e, p.ListContext):
             if expected is None:
                 if len(e.exprs) == 0:
+                    if self.type_reconstruction:
+                        return ListType(self.fresh_meta())
                     if self.ambiguous_as_bot:
                         return ListType(BottomType())
                     fail("ERROR_AMBIGUOUS_LIST", "Cannot infer type of empty list")

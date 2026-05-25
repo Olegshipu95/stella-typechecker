@@ -418,6 +418,246 @@ fn main(n : Nat) -> Nat {
     ),
 ]
 
+TESTS_STAGE3: list[tuple[str, str]] = [
+    (
+        "s3_ok_recon_main",
+        """language core;
+extend with #type-reconstruction;
+
+fn main(n : auto) -> auto {
+  return n
+}
+""",
+    ),
+    (
+        "s3_ok_recon_square",
+        """language core;
+extend with #type-reconstruction;
+
+fn Nat::add(n : auto) -> fn(auto) -> auto {
+  return fn(m : auto) {
+    return Nat::rec(n, m, fn(i : auto) {
+      return fn(r : auto) {
+        return if Nat::iszero(r) then r else succ(r)
+      }
+    })
+  }
+}
+
+fn square(n : auto) -> auto {
+  return Nat::rec(n, 0, fn(i : auto) {
+    return fn(r : auto) {
+      return Nat::add(i)(Nat::add(i)(succ(r)))
+    }
+  })
+}
+
+fn main(n : auto) -> auto {
+  return square(n)
+}
+""",
+    ),
+    (
+        "s3_err_auto_no_ext",
+        """language core;
+
+fn main(n : auto) -> auto {
+  return n
+}
+""",
+    ),
+    (
+        "s3_err_recon_unify",
+        """language core;
+extend with #type-reconstruction, #tuples;
+
+fn main(f : Nat) -> { Nat, auto } {
+  return { f, f(0) }
+}
+""",
+    ),
+    (
+        "s3_err_recon_occurs",
+        """language core;
+extend with #type-reconstruction;
+
+fn main(x : auto) -> auto {
+  return fn(y : auto) { return y(y) }
+}
+""",
+    ),
+    (
+        "s3_ok_identity",
+        """language core;
+extend with #universal-types;
+
+generic fn identity[T](x : T) -> T {
+  return x
+}
+
+fn main(x : Nat) -> Nat {
+  return identity[Nat](x)
+}
+""",
+    ),
+    (
+        "s3_ok_const_poly",
+        """language core;
+extend with #universal-types;
+
+generic fn const[X](x : X) -> forall Y. fn(Y) -> X {
+  return generic [Y] fn(y : Y) { return x }
+}
+
+fn main(x : Nat) -> Nat {
+  return const[Nat](x)[Bool](false)
+}
+""",
+    ),
+    (
+        "s3_err_not_generic",
+        """language core;
+extend with #universal-types;
+
+fn id(x : Nat) -> Nat {
+  return x
+}
+
+fn main(x : Nat) -> Nat {
+  return id[Nat](x)
+}
+""",
+    ),
+    (
+        "s3_err_wrong_type_args",
+        """language core;
+extend with #universal-types;
+
+generic fn id[T](x : T) -> T {
+  return x
+}
+
+fn main(x : Nat) -> Nat {
+  return id[Nat, Bool](x)
+}
+""",
+    ),
+    (
+        "s3_err_undefined_type_var",
+        """language core;
+extend with #universal-types;
+
+fn f(x : T) -> T {
+  return x
+}
+
+fn main(x : Nat) -> Nat {
+  return f(x)
+}
+""",
+    ),
+    (
+        "s3_ok_const_xy",
+        """language core;
+extend with #universal-types;
+
+generic fn const[X, Y](x : X) -> fn(Y) -> X {
+  return fn(y : Y) { return x }
+}
+
+fn main(x : Nat) -> Nat {
+  return const[Nat, Bool](x)(false)
+}
+""",
+    ),
+    (
+        "s3_ok_self_app_decl",
+        """language core;
+extend with #universal-types;
+
+generic fn self_app[X](f : forall X. fn(X) -> X) -> forall X. fn(X) -> X {
+  return f[forall X. fn(X) -> X](f)
+}
+
+fn main(n : Nat) -> Nat {
+  return n
+}
+""",
+    ),
+    (
+        "s3_err_self_app_lambda",
+        """language core;
+extend with #universal-types;
+
+generic fn self_app[X](f : forall X. fn(X) -> X) -> forall X. fn(X) -> X {
+  return f[forall X. fn(X) -> X](f)
+}
+
+fn main(n : Nat) -> Nat {
+  return self_app[Nat](fn(x : Nat) { return x })(n)
+}
+""",
+    ),
+    (
+        "s3_err_dup_type_param",
+        """language core;
+extend with #universal-types;
+
+generic fn bad[T, T](x : T) -> T {
+  return x
+}
+
+fn main(x : Nat) -> Nat {
+  return bad[Nat](x)
+}
+""",
+    ),
+    (
+        "s3_gating_auto_no_recon",
+        """language core;
+extend with #universal-types;
+
+fn main(n : auto) -> auto {
+  return n
+}
+""",
+    ),
+    (
+        "s3_gating_generic_no_univ",
+        """language core;
+extend with #type-reconstruction;
+
+generic fn id[T](x : T) -> T {
+  return x
+}
+
+fn main(x : Nat) -> Nat {
+  return id[Nat](x)
+}
+""",
+    ),
+    (
+        "s3_ok_recon_sum",
+        """language core;
+extend with #type-reconstruction, #sum-types;
+
+fn main(n : auto) -> (Nat + Bool) {
+  return inl(n)
+}
+""",
+    ),
+    (
+        "s3_ok_recon_pairs",
+        """language core;
+extend with #type-reconstruction, #pairs;
+
+fn main(n : auto) -> { auto, Nat } {
+  return { n, 0 }
+}
+""",
+    ),
+]
+
 
 def run_one(cmd: list[str], input_text: str, test_name: str, cmd_name: str) -> RunResult:
     p = subprocess.run(
@@ -447,8 +687,8 @@ def pretty(r: RunResult) -> str:
 
 def first_error_tag(r: RunResult) -> str | None:
     text = "\n".join([r.stdout, r.stderr])
-    m = re.search(r"ERROR_[A-Z_]+", text)
-    return m.group(0) if m else None
+    m = re.search(r"\[?(ERROR_[A-Z_]+)\]?", text)
+    return m.group(1) if m else None
 
 
 def run_suite(title: str, tests: list[tuple[str, str]]) -> tuple[int, int]:
@@ -492,6 +732,7 @@ def main() -> int:
     print("Running tests one-by-one (no subprocess timeout).\n")
     run_suite("Stage 1 (core)", TESTS)
     run_suite("Stage 2", TESTS_STAGE2)
+    run_suite("Stage 3", TESTS_STAGE3)
     return 0
 
 

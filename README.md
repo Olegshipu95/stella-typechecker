@@ -1,11 +1,11 @@
-# Проект ЯПССТ: тайпчекер Stella (этапы 1 и 2)
+# Проект ЯПССТ: тайпчекер Stella (этапы 1–3)
 
 ## Описание
 
 Реализовал Олег Шипулин
 
 Реализация тайпчекера для языка Stella по курсу
-«Языки программирования. Семантика и системы типов» (этап 1 и этап 2 по заданию).
+«Языки программирования. Семантика и системы типов» (этапы 1–3 по заданию).
 
 ---
 
@@ -80,6 +80,24 @@
 Дополнительно (баллы в ТЗ): `#try-cast-as` и образец `#type-cast-patterns` (`PatternCastAs`) —
 базовая проверка типов в тайпчекере; `#open-variant-exceptions` не реализованы.
 
+### Этап 3 ([ЯПССТ 2026. Проект. Этап 3.pdf](ЯПССТ%202026.%20Проект.%20Этап%203.pdf))
+
+Реализовано поверх этапов 1–2:
+
+- `#type-reconstruction` — тип `auto`, свежие метапеременные `?Tn`, генерация ограничений и унификация (Pierce §22.3);
+- `#universal-types` — `generic fn`, `forall`, `generic [T] ...`, применение типов `e[T]`, System F (импредикативно).
+
+Коды ошибок этапа 3:
+
+- `ERROR_OCCURS_CHECK_INFINITE_TYPE`
+- `ERROR_NOT_A_GENERIC_FUNCTION`
+- `ERROR_INCORRECT_NUMBER_OF_TYPE_ARGUMENTS`
+- `ERROR_UNDEFINED_TYPE_VARIABLE`
+
+Дополнительно: `ERROR_DUPLICATE_TYPE_PARAMETER` (повторяющиеся типовые параметры).
+
+Расширения `#type-reconstruction` и `#universal-types` независимы: без объявления в `extend with` соответствующий синтаксис отклоняется.
+
 ---
 
 ## Процесс сборки
@@ -132,10 +150,11 @@ make help
 | `make install` | `pip install -r requirements.txt` |
 | `make generate` | Пересборка парсера из `.g4` (нужны Java и `$(ANTLR_JAR)`) |
 | `make clean` | Удаление сгенерированных `stellaLexer.py`, `stellaParser.py` и т.п. |
-| `make test` | Полный прогон: подряд `test-core`, затем `test-optional`, затем `test-stage2` |
+| `make test` | Полный прогон: `test-core`, `test-optional`, `test-stage2`, `test-stage3` |
 | `make test-core` | `compare_with_reference.py`: локальный тайпчекер и эталон в Docker (`fizruk/stella`), программы этапа 1 и этапа 2 |
 | `make test-optional` | `test_optional_extensions.py` (необязательные расширения этапа 1) |
 | `make test-stage2` | `test_stage2.py` (обязательные сценарии этапа 2) |
+| `make test-stage3` | `test_stage3.py` (реконструкция типов и универсальные типы) |
 | `make compare` | То же, что `make test-core` |
 
 Для `make test-core` и `make compare` нужен установленный **Docker** и доступ к образу `fizruk/stella` (первый запуск может занять время из‑за загрузки образа).
@@ -250,7 +269,7 @@ make test-core
 make test
 ```
 
-(последовательно: сравнение с Docker, необязательные расширения этапа 1, сценарии этапа 2.)
+(последовательно: сравнение с Docker, необязательные расширения этапа 1, сценарии этапов 2 и 3.)
 
 ### Тесты для необязательных расширений
 
@@ -291,5 +310,23 @@ python .\test_stage2.py
 ```powershell
 make test-stage2
 ```
+
+### Тесты этапа 3 (`test_stage3.py`)
+
+Сценарии реконструкции типов и универсальных типов (без Docker).
+
+Запуск:
+
+```powershell
+python .\test_stage3.py
+```
+
+или:
+
+```powershell
+make test-stage3
+```
+
+Сравнение с эталоном Docker для этапа 3 включено в `compare_with_reference.py` (блок `Stage 3`).
 
 ---
